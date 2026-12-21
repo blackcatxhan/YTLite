@@ -1,4 +1,5 @@
 #import "YTLite.h"
+#import <mach-o/dyld.h>
 
 @interface YTSettingsSectionItemManager (YTLite)
 - (void)updateYTLiteSectionWithEntry:(id)entry;
@@ -246,11 +247,53 @@ static void YTLitePushPicker(YTSettingsSectionItemManager *manager, YTSettingsPi
                 [self switchWithTitle:@"OledKeyboard" key:@"oledKeyboard"],
                 [self switchWithTitle:@"FloatingKeyboard" key:@"floatingKeyboard"],
                 [self switchWithTitle:@"LiquidGlass" key:@"liquidGlass"],
+                [self switchWithTitle:@"NativeTabBar" key:@"nativeTabBar"],
+                [self switchWithTitle:@"StickyTabBar" key:@"stickyTabBar"],
                 [self switchWithTitle:@"CompactToast" key:@"compactToast"],
                 [self switchWithTitle:@"OldYTUI" key:@"oldYTUI"],
                 [self switchWithTitle:@"DisableAmbientMode" key:@"disableAmbientMode"],
                 [self switchWithTitle:@"StickyNavbar" key:@"stickyNavbar"],
-                [self switchWithTitle:@"NoSubbar" key:@"noSubbar"]
+                [self switchWithTitle:@"NoSubbar" key:@"noSubbar"],
+                [YTSettingsSectionItemClass itemWithTitle:LOC(@"AppIcon")
+                    titleDescription:nil
+                    accessibilityIdentifier:@"YTLiteSectionItem"
+                    detailTextBlock:^NSString *() {
+                        NSString *current = [[UIApplication sharedApplication] alternateIconName];
+                        return current ?: LOC(@"Default");
+                    }
+                    selectBlock:^BOOL (YTSettingsCell *cell, NSUInteger arg1) {
+                        if (![[UIApplication sharedApplication] supportsAlternateIcons]) {
+                            [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Error") firstResponder:[self parentResponder]] send];
+                            return YES;
+                        }
+                        NSDictionary *icons = [[NSBundle mainBundle] infoDictionary][@"CFBundleIcons"][@"CFBundleAlternateIcons"];
+                        NSMutableArray *iconNames = [NSMutableArray arrayWithObject:@""];
+                        if ([icons isKindOfClass:[NSDictionary class]]) {
+                            NSArray *sorted = [[icons allKeys] sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+                            [iconNames addObjectsFromArray:sorted];
+                        }
+                        NSString *currentIcon = [[UIApplication sharedApplication] alternateIconName] ?: @"";
+                        NSUInteger selectedIdx = [iconNames indexOfObject:currentIcon];
+                        if (selectedIdx == NSNotFound) selectedIdx = 0;
+
+                        NSMutableArray <YTSettingsSectionItem *> *iconRows = [NSMutableArray array];
+                        for (NSString *name in iconNames) {
+                            NSString *displayName = name.length > 0 ? name : LOC(@"Default");
+                            YTSettingsSectionItem *iconItem = [YTSettingsSectionItemClass checkmarkItemWithTitle:displayName titleDescription:nil selectBlock:^BOOL (YTSettingsCell *c, NSUInteger idx) {
+                                NSString *targetName = name.length > 0 ? name : nil;
+                                [[UIApplication sharedApplication] setAlternateIconName:targetName completionHandler:^(NSError * _Nullable error) {
+                                    dispatch_async(dispatch_get_main_queue(), ^{
+                                        [[self ytl_settingsViewController] reloadData];
+                                    });
+                                }];
+                                return YES;
+                            }];
+                            [iconRows addObject:iconItem];
+                        }
+                        YTSettingsPickerViewController *iconPicker = [[%c(YTSettingsPickerViewController) alloc] initWithNavTitle:LOC(@"AppIcon") pickerSectionTitle:nil rows:iconRows selectedItemIndex:selectedIdx parentResponder:[self parentResponder]];
+                        YTLitePushPicker(self, iconPicker);
+                        return YES;
+                    }]
             ];
 
             YTSettingsPickerViewController *picker = [[%c(YTSettingsPickerViewController) alloc] initWithNavTitle:LOC(@"OledTheme") pickerSectionTitle:nil rows:rows selectedItemIndex:NSNotFound parentResponder:[self parentResponder]];
@@ -283,7 +326,8 @@ static void YTLitePushPicker(YTSettingsSectionItemManager *manager, YTSettingsPi
                 [self switchWithTitle:@"RemoveSearch" key:@"noSearchButton"],
                 [self switchWithTitle:@"RemoveVoiceSearch" key:@"noVoiceSearchButton"],
                 [self switchWithTitle:@"StickyNavbar" key:@"stickyNavbar"],
-                [self switchWithTitle:@"NoSubbar" key:@"noSubbar"]
+                [self switchWithTitle:@"NoSubbar" key:@"noSubbar"],
+                [self switchWithTitle:@"NoSubsBar" key:@"noSubsBar"]
             ];
 
             YTSettingsPickerViewController *picker = [[%c(YTSettingsPickerViewController) alloc] initWithNavTitle:LOC(@"Navbar") pickerSectionTitle:nil rows:rows selectedItemIndex:NSNotFound parentResponder:[self parentResponder]];
@@ -433,6 +477,7 @@ static void YTLitePushPicker(YTSettingsSectionItemManager *manager, YTSettingsPi
                 [self switchWithTitle:@"HideShortsDescription" key:@"hideShortsDescription"],
                 [self switchWithTitle:@"HideShortsLogo" key:@"hideShortsLogo"],
                 [self switchWithTitle:@"HideShortsSearch" key:@"hideShortsSearch"],
+                [self switchWithTitle:@"HideShortsAsk" key:@"hideShortsAsk"],
                 [self switchWithTitle:@"HideShortsMore" key:@"hideShortsMore"],
                 [self switchWithTitle:@"RemoveShortsLive" key:@"removeShortsLive"],
                 [self switchWithTitle:@"RemoveShortsPosts" key:@"removeShortsPosts"],
@@ -477,6 +522,7 @@ static void YTLitePushPicker(YTSettingsSectionItemManager *manager, YTSettingsPi
                 [self switchWithTitle:@"RemoveMembersOnly" key:@"removeMembersOnly"],
                 [self switchWithTitle:@"RemoveUpcomingLives" key:@"removeUpcomingLives"],
                 [self switchWithTitle:@"RemoveLiveVids" key:@"removeLiveVids"],
+                [self switchWithTitle:@"RemovePastLives" key:@"removePastLives"],
                 [self switchWithTitle:@"RemovePlaylists" key:@"removePlaylists"],
                 [self switchWithTitle:@"RemoveMixPlaylists" key:@"removeMixPlaylists"],
                 [self switchWithTitle:@"KeepPlaylistsInSubscriptions" key:@"keepPlaylistsInSubscriptions"],
@@ -747,6 +793,43 @@ static void YTLitePushPicker(YTSettingsSectionItemManager *manager, YTSettingsPi
                         [[NSFileManager defaultManager] removeItemAtPath:cachePath error:nil];
                     });
                     [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Done") firstResponder:[self parentResponder]] send];
+                    return YES;
+                }],
+
+                [%c(YTSettingsSectionItem) itemWithTitle:LOC(@"ShareDeviceInfo") titleDescription:LOC(@"ShareDeviceInfoDesc") accessibilityIdentifier:@"YTLiteSectionItem" detailTextBlock:nil selectBlock:^BOOL (YTSettingsCell *cell, NSUInteger arg1) {
+                    NSMutableString *report = [NSMutableString string];
+                    NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
+                    UIDevice *device = [UIDevice currentDevice];
+                    [report appendFormat:@"YTLite Version: %@\n", @(OS_STRINGIFY(TWEAK_VERSION))];
+                    [report appendFormat:@"YouTube Version: %@ (%@)\n", info[@"CFBundleShortVersionString"] ?: @"Unknown", info[@"CFBundleVersion"] ?: @"Unknown"];
+                    [report appendFormat:@"iOS Version: %@ (%@)\n", device.systemVersion, device.model];
+                    [report appendString:@"\n--- Tweak Settings ---\n"];
+                    NSDictionary *defaults = [[YTLUserDefaults standardUserDefaults] dictionaryRepresentation];
+                    for (NSString *k in [[defaults allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+                        if ([k hasPrefix:@"NS"] || [k hasPrefix:@"Apple"]) continue;
+                        [report appendFormat:@"%@ = %@\n", k, defaults[k]];
+                    }
+                    [report appendString:@"\n--- Loaded Libraries ---\n"];
+                    uint32_t imgCount = _dyld_image_count();
+                    for (uint32_t i = 0; i < imgCount; i++) {
+                        const char *imgName = _dyld_get_image_name(i);
+                        if (imgName) {
+                            NSString *path = [NSString stringWithUTF8String:imgName];
+                            if ([path containsString:@".dylib"] || [path containsString:@".framework"]) {
+                                [report appendFormat:@"%@\n", [path lastPathComponent]];
+                            }
+                        }
+                    }
+                    NSString *filePath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"YTLite_DeviceInfo.txt"];
+                    [report writeToFile:filePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                    NSURL *fileURL = [NSURL fileURLWithPath:filePath];
+                    UIActivityViewController *activityVC = [[UIActivityViewController alloc] initWithActivityItems:@[fileURL] applicationActivities:nil];
+                    UIViewController *topVC = [%c(YTUIUtils) topViewControllerForPresenting];
+                    if (activityVC.popoverPresentationController && topVC.view) {
+                        activityVC.popoverPresentationController.sourceView = topVC.view;
+                        activityVC.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(topVC.view.bounds), CGRectGetMidY(topVC.view.bounds), 1, 1);
+                    }
+                    [topVC presentViewController:activityVC animated:YES completion:nil];
                     return YES;
                 }],
 

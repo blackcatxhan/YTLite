@@ -56,16 +56,13 @@ def extract_deb_data(deb_path, out_dir):
     return False
 
 def is_login_or_drm(key, value):
-    keywords = [
-        'login', 'patreon', 'account', 'auth', 'sign in', 'logout',
-        'tier', 'subscription', 'verify purchase', 'supportdevelopment',
-        'restorepurchase', 'access.active', 'access.appnotfound',
-        'access.devicelimit', 'access.devicenotregistered',
-        'access.requesterror', 'accessdenied', 'donor', 'license'
-    ]
+    exact_or_prefix = (
+        'access.', 'accessdenied', 'account', 'featuresnotactivated',
+        'login', 'logout', 'manageaccount', 'skiploginalert',
+        'patreon', 'supportdevelopment', 'restorepurchase', 'donor', 'license'
+    )
     k_l = key.lower()
-    v_l = str(value).lower()
-    return any(kw in k_l or kw in v_l for kw in keywords)
+    return any(k_l == p or k_l.startswith(p) for p in exact_or_prefix)
 
 def main():
     print("=" * 65)

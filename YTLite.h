@@ -8,6 +8,7 @@
 #import "Utils/YTPPlayerVC.h"
 #import "Utils/YTPDownloader.h"
 #import "Utils/YTPDownloadsVC.h"
+#import "Utils/YTSponsorBlock.h"
 #import "YouTubeHeaders.h"
 
 #if !__has_include("../YouTubeHeader/YTSettingsGroupData.h")
@@ -76,6 +77,9 @@
 @end
 
 @interface YTChipCloudCell : UICollectionViewCell
+@end
+
+@interface YTMySubsFilterHeaderView : UIView
 @end
 
 @interface YTHeaderContentComboViewController : UIViewController
@@ -175,6 +179,12 @@
 
 @interface YTMainAppControlsOverlayView : UIView
 @property (nonatomic, strong, readwrite) YTPlayerViewController *playerViewController;
+- (void)ytl_setupOverlayButtons;
+- (void)ytl_didTapPiP:(UIButton *)sender;
+- (void)ytl_didTapMute:(UIButton *)sender;
+- (void)ytl_didTapLock:(UIButton *)sender;
+- (void)ytl_didTapFullscreen:(UIButton *)sender;
+- (void)ytl_didTapSponsorBlock:(UIButton *)sender;
 @end
 
 @interface YTReelWatchRootViewController : UIViewController
@@ -187,6 +197,7 @@
 @interface YTReelContentView : UIView
 @property (nonatomic, assign, readonly) YTReelWatchPlaybackOverlayView *playbackOverlay;
 - (void)turnShortsOnlyModeOff:(UILongPressGestureRecognizer *)gesture;
+- (void)ytl_handleShortsLongTap:(UILongPressGestureRecognizer *)gesture;
 @end
 
 @interface YTReelPlayerViewController : UIViewController
@@ -332,6 +343,9 @@
 @property (nonatomic, strong, readwrite) YTInlinePlayerBarContainerView *playerBar;
 @property (nonatomic, weak, readwrite) YTMainAppVideoPlayerOverlayViewController *delegate;
 - (void)speedmasterYtLite:(UILongPressGestureRecognizer *)sender;
+- (void)ytl_handleVerticalPan:(UIPanGestureRecognizer *)gesture;
+- (void)ytl_handleTwoFingerPan:(UIPanGestureRecognizer *)gesture;
+- (void)ytl_handleTwoFingerTap:(UITapGestureRecognizer *)gesture;
 @end
 
 @interface YTMainAppVideoPlayerOverlayViewController ()

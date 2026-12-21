@@ -53,7 +53,7 @@ on:
 
       tweak_version:
         description: "Custom Tweak Version"
-        default: "1.0.0"
+        default: "6.0.3"
         required: true
         type: string
 
@@ -113,7 +113,7 @@ jobs:
 
       - name: Download and validate IPA
         run: |
-          wget "${{ github.event.inputs.ipa_url }}" --no-verbose -O youtube.ipa
+          wget "${{ github.event.inputs.ipa_url }}" --no-verbose --tries=3 --retry-connrefused -O youtube.ipa
           file_type=$(file --mime-type -b youtube.ipa)
           if [[ "$file_type" != "application/x-ios-app" && "$file_type" != "application/zip" ]]; then
             echo "::error::Validation failed: The downloaded file is not a valid IPA. Detected type: $file_type."
@@ -124,9 +124,18 @@ jobs:
         run: |
           unzip -q youtube.ipa -d ipa_tmp
           plist="$(find ipa_tmp/Payload -maxdepth 1 -name '*.app' | head -n 1)/Info.plist"
-          /usr/libexec/PlistBuddy -c "Delete :UIDesignRequiresCompatibility" "$plist" 2>/dev/null || true
-          /usr/libexec/PlistBuddy -c "Delete :NSFaceIDUsageDescription" "$plist" 2>/dev/null || true
-          /usr/libexec/PlistBuddy -c "Add :NSFaceIDUsageDescription string 'Face ID is required to authenticate.'" "$plist"
+          python3 - "$plist" <<'EOF'
+          import plistlib, sys
+          path = sys.argv[1]
+          with open(path, 'rb') as f:
+              info = plistlib.load(f)
+          info.pop('UIDesignRequiresCompatibility', None)
+          info['NSFaceIDUsageDescription'] = 'Face ID is required to authenticate.'
+          if 'CFBundleIcons~ipad' in info:
+              info['CFBundleIcons~ipad'].setdefault('CFBundleAlternateIcons', info.get('CFBundleIcons', {}).get('CFBundleAlternateIcons', {}))
+          with open(path, 'wb') as f:
+              plistlib.dump(info, f, fmt=plistlib.FMT_BINARY)
+          EOF
           rm youtube.ipa
           (cd ipa_tmp && zip -qry ../youtube.ipa .)
           rm -rf ipa_tmp

@@ -1,4 +1,39 @@
 #import "YTLite.h"
+#import <MediaPlayer/MediaPlayer.h>
+#import <objc/message.h>
+
+__weak static YTPlayerViewController *ytlActivePlayerVC = nil;
+static NSString *ytlCurrentPivotIdentifier = nil;
+static NSTimer *ytlSleepTimer = nil;
+static BOOL ytlSleepAtEndOfVideo = NO;
+static BOOL ytlOverlayLocked = NO;
+
+static void YTLiteSeekVideo(id video, double seconds) {
+    if (!video) return;
+    SEL seekSel = @selector(seekToTime:);
+    if ([video respondsToSelector:seekSel]) {
+        ((void (*)(id, SEL, double))objc_msgSend)(video, seekSel, seconds);
+    }
+}
+
+static void YTLiteStartSleepTimer(NSTimeInterval minutes, UIResponder *responder) {
+    [ytlSleepTimer invalidate];
+    ytlSleepTimer = nil;
+    ytlSleepAtEndOfVideo = NO;
+    if (minutes <= 0) {
+        [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"Done") firstResponder:responder] send];
+        return;
+    }
+    ytlSleepTimer = [NSTimer scheduledTimerWithTimeInterval:(minutes * 60.0) repeats:NO block:^(NSTimer * _Nonnull timer) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (ytlActivePlayerVC) {
+                [ytlActivePlayerVC pause];
+            }
+            [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"SleepTimer") firstResponder:[%c(YTUIUtils) topViewControllerForPresenting]] send];
+        });
+    }];
+    [[%c(YTToastResponderEvent) eventWithMessage:[NSString stringWithFormat:@"%@: %ldm", LOC(@"SleepTimer"), (long)minutes] firstResponder:responder] send];
+}
 
 static UIImage *YTImageNamed(NSString *imageName) {
     return [UIImage imageNamed:imageName inBundle:[NSBundle mainBundle] compatibleWithTraitCollection:nil];
@@ -44,10 +79,21 @@ static UIImage *YTImageNamed(NSString *imageName) {
     }
 
     NSArray *shortsToRemove = @[@"shorts_shelf.eml", @"shorts_video_cell.eml", @"6Shorts"];
+    BOOL inSubsTab = [ytlCurrentPivotIdentifier isEqualToString:@"FEsubscriptions"];
     for (NSString *shorts in shortsToRemove) {
-        if (ytlBool(@"hideShorts") && [description containsString:shorts] && ![description containsString:@"history*"]) {
+        if (ytlBool(@"hideShorts") && !(inSubsTab && ytlBool(@"keepSubsShorts")) && [description containsString:shorts] && ![description containsString:@"history*"]) {
             return nil;
         }
+    }
+
+    if (ytlBool(@"removeInlineComment") && ([description containsString:@"comment_teaser"] || [description containsString:@"inline_comment"] || [description containsString:@"comments_entry_point"])) {
+        return nil;
+    }
+    if (ytlBool(@"removeCommentGuidelines") && ([description containsString:@"comment_guidelines"] || [description containsString:@"community_guidelines"])) {
+        return nil;
+    }
+    if (ytlBool(@"removeShortsPosts") && ([description containsString:@"shorts_post"] || [description containsString:@"reel_post"])) {
+        return nil;
     }
 
     return %orig;
@@ -182,9 +228,20 @@ static UIImage *YTImageNamed(NSString *imageName) {
 }
 %end
 
-// Remove Subbar
+// Remove Subbar & Subscriptions Bar
 %hook YTMySubsFilterHeaderView
-- (void)setChipFilterView:(id)arg1 { if (!ytlBool(@"noSubbar")) %orig; }
+- (void)setChipFilterView:(id)arg1 { if (!ytlBool(@"noSubbar") && !ytlBool(@"noSubsBar")) %orig; }
+- (void)layoutSubviews {
+    %orig;
+    if (ytlBool(@"noSubsBar")) {
+        self.hidden = YES;
+        CGRect f = self.frame;
+        if (f.size.height > 0) {
+            f.size.height = 0;
+            self.frame = f;
+        }
+    }
+}
 %end
 
 %hook YTHeaderContentComboView
@@ -209,17 +266,149 @@ static UIImage *YTImageNamed(NSString *imageName) {
 
 // Pause On Overlay
 - (void)setOverlayVisible:(BOOL)visible {
+    if (ytlOverlayLocked && visible) {
+        return;
+    }
     %orig;
 
     if (!ytlBool(@"pauseOnOverlay")) return;
 
     visible ? [self.playerViewController pause] : [self.playerViewController play];
 }
+
+- (void)layoutSubviews {
+    %orig;
+    [self ytl_setupOverlayButtons];
+
+    if (ytlBool(@"hideOverlayTitle")) {
+        for (UIView *sub in self.subviews) {
+            NSString *cls = NSStringFromClass([sub class]);
+            if ([cls containsString:@"Title"] || [sub.accessibilityIdentifier containsString:@"title"]) {
+                sub.hidden = YES;
+            }
+        }
+    }
+    if (ytlBool(@"noMoreVideosButton")) {
+        for (UIView *sub in self.subviews) {
+            NSString *acc = [sub.accessibilityIdentifier lowercaseString] ?: @"";
+            if ([acc containsString:@"more_videos"] || [NSStringFromClass([sub class]) containsString:@"RelatedVideos"]) {
+                sub.hidden = YES;
+            }
+        }
+    }
+}
+
+%new
+- (void)ytl_setupOverlayButtons {
+    BOOL showPiP = ytlBool(@"pipButton");
+    BOOL showMute = ytlBool(@"muteButton");
+    BOOL showLock = ytlBool(@"lockButton");
+    BOOL showFS = ytlBool(@"fullscreenButton");
+    BOOL showSB = ytlBool(@"sbPlayerButton") && ytlBool(@"enableSponsorBlock");
+
+    NSArray *configs = @[
+        @{@"tag": @78901, @"show": @(showPiP), @"icon": @"pip.enter", @"sel": @"ytl_didTapPiP:"},
+        @{@"tag": @78902, @"show": @(showMute), @"icon": @"speaker.wave.2", @"sel": @"ytl_didTapMute:"},
+        @{@"tag": @78903, @"show": @(showLock), @"icon": ytlOverlayLocked ? @"lock.fill" : @"lock.open", @"sel": @"ytl_didTapLock:"},
+        @{@"tag": @78904, @"show": @(showSB), @"icon": @"shield.lefthalf.filled", @"sel": @"ytl_didTapSponsorBlock:"},
+        @{@"tag": @78905, @"show": @(showFS), @"icon": @"arrow.up.left.and.arrow.down.right", @"sel": @"ytl_didTapFullscreen:"}
+    ];
+
+    CGFloat x = 16.0;
+    CGFloat y = 12.0;
+    for (NSDictionary *cfg in configs) {
+        NSInteger tag = [cfg[@"tag"] integerValue];
+        BOOL show = [cfg[@"show"] boolValue];
+        UIButton *btn = (UIButton *)[self viewWithTag:tag];
+        if (!show) {
+            [btn removeFromSuperview];
+            continue;
+        }
+        if (!btn) {
+            btn = [UIButton buttonWithType:UIButtonTypeSystem];
+            btn.tag = tag;
+            btn.tintColor = [UIColor whiteColor];
+            btn.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.35];
+            btn.layer.cornerRadius = 16.0;
+            [btn addTarget:self action:NSSelectorFromString(cfg[@"sel"]) forControlEvents:UIControlEventTouchUpInside];
+            [self addSubview:btn];
+        }
+        if (@available(iOS 13.0, *)) {
+            [btn setImage:[UIImage systemImageNamed:cfg[@"icon"]] forState:UIControlStateNormal];
+        }
+        btn.frame = CGRectMake(x, y, 32.0, 32.0);
+        x += 40.0;
+    }
+}
+
+%new
+- (void)ytl_didTapPiP:(UIButton *)sender {
+    YTPlayerViewController *vc = self.playerViewController ?: ytlActivePlayerVC;
+    SEL pipSel = NSSelectorFromString(@"startPictureInPicture");
+    if (vc && [vc respondsToSelector:pipSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(vc, pipSel);
+    } else if (vc.activeVideo && [vc.activeVideo respondsToSelector:pipSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(vc.activeVideo, pipSel);
+    } else {
+        [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"PiPButton") firstResponder:vc] send];
+    }
+}
+
+%new
+- (void)ytl_didTapMute:(UIButton *)sender {
+    YTPlayerViewController *vc = self.playerViewController ?: ytlActivePlayerVC;
+    id video = vc.activeVideo;
+    if (video && [video respondsToSelector:@selector(isMuted)] && [video respondsToSelector:@selector(setMuted:)]) {
+        BOOL muted = ((BOOL (*)(id, SEL))objc_msgSend)(video, @selector(isMuted));
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(video, @selector(setMuted:), !muted);
+        if (@available(iOS 13.0, *)) {
+            [sender setImage:[UIImage systemImageNamed:!muted ? @"speaker.slash" : @"speaker.wave.2"] forState:UIControlStateNormal];
+        }
+    }
+}
+
+%new
+- (void)ytl_didTapLock:(UIButton *)sender {
+    ytlOverlayLocked = !ytlOverlayLocked;
+    if (@available(iOS 13.0, *)) {
+        [sender setImage:[UIImage systemImageNamed:ytlOverlayLocked ? @"lock.fill" : @"lock.open"] forState:UIControlStateNormal];
+    }
+    [[%c(YTToastResponderEvent) eventWithMessage:ytlOverlayLocked ? LOC(@"LockButton") : LOC(@"Done") firstResponder:self.playerViewController] send];
+}
+
+%new
+- (void)ytl_didTapFullscreen:(UIButton *)sender {
+    YTPlayerViewController *vc = self.playerViewController ?: ytlActivePlayerVC;
+    id watchController = [vc valueForKey:@"_UIDelegate"];
+    if ([watchController respondsToSelector:@selector(showFullScreen)]) {
+        [watchController performSelector:@selector(showFullScreen)];
+    }
+}
+
+%new
+- (void)ytl_didTapSponsorBlock:(UIButton *)sender {
+    BOOL enabled = !ytlBool(@"enableSponsorBlock");
+    ytlSetBool(enabled, @"enableSponsorBlock");
+    [[%c(YTToastResponderEvent) eventWithMessage:[NSString stringWithFormat:@"SponsorBlock: %@", enabled ? LOC(@"Yes") : LOC(@"No")] firstResponder:self.playerViewController] send];
+}
 %end
 
-// Remove HUD Messages
+// Remove HUD Messages & Compact Toast
 %hook YTHUDMessageView
 - (id)initWithMessage:(id)arg1 dismissHandler:(id)arg2 { return ytlBool(@"noHUDMsgs") ? nil : %orig; }
+- (void)layoutSubviews {
+    %orig;
+    if (ytlBool(@"compactToast")) {
+        UIView *view = (UIView *)self;
+        CGRect f = view.frame;
+        if (f.size.height > 36.0) {
+            f.size.height = 36.0;
+            view.frame = f;
+        }
+        view.layer.cornerRadius = view.frame.size.height / 2.0;
+        view.clipsToBounds = YES;
+    }
+}
 %end
 
 %hook YTColdConfig
@@ -253,6 +442,17 @@ static UIImage *YTImageNamed(NSString *imageName) {
 // No Endscreen Cards
 %hook YTCreatorEndscreenView
 - (void)setHidden:(BOOL)arg1 { ytlBool(@"endScreenCards") ? %orig(YES) : %orig; }
+%end
+
+%hook YTAutonavEndscreenController
+- (void)showEndscreen {
+    if (ytlBool(@"noAutonavEndScreenCards")) return;
+    %orig;
+}
+%end
+
+%hook YTAutonavEndscreenView
+- (void)setHidden:(BOOL)arg1 { ytlBool(@"noAutonavEndScreenCards") ? %orig(YES) : %orig; }
 %end
 
 // Disable Fullscreen Actions
@@ -309,7 +509,20 @@ static UIImage *YTImageNamed(NSString *imageName) {
 
 // Skip Content Warning (https://github.com/qnblackcat/uYouPlus/blob/main/uYouPlus.xm#L452-L454)
 %hook YTPlayabilityResolutionUserActionUIController
-- (void)showConfirmAlert { ytlBool(@"noContentWarning") ? [self confirmAlertDidPressConfirm] : %orig; }
+- (void)showConfirmAlert {
+    if (ytlBool(@"noContentWarning") && [self respondsToSelector:@selector(confirmAlertDidPressConfirm)]) {
+        [self confirmAlertDidPressConfirm];
+        return;
+    }
+    %orig;
+}
+- (void)showConfirmAlertWithCompletion:(id)completion {
+    if (ytlBool(@"noContentWarning") && [self respondsToSelector:@selector(confirmAlertDidPressConfirm)]) {
+        [self confirmAlertDidPressConfirm];
+        return;
+    }
+    %orig;
+}
 %end
 
 // Classic Video Quality (https://github.com/PoomSmart/YTClassicVideoQuality)
@@ -360,9 +573,33 @@ static UIImage *YTImageNamed(NSString *imageName) {
 }
 %end
 
-// Disable Snap To Chapter (https://github.com/qnblackcat/uYouPlus/blob/main/uYouPlus.xm#L457-464)
+// Disable Snap To Chapter & Tap To Seek
 %hook YTSegmentableInlinePlayerBarView
-- (void)didMoveToWindow { %orig; if (ytlBool(@"dontSnapToChapter")) self.enableSnapToChapter = NO; }
+- (void)didMoveToWindow {
+    %orig;
+    if (ytlBool(@"dontSnapToChapter")) self.enableSnapToChapter = NO;
+    if (ytlBool(@"tapToSeek") && ![self viewWithTag:78910]) {
+        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(ytl_handleTapToSeek:)];
+        [self addGestureRecognizer:tap];
+        UIView *marker = [[UIView alloc] initWithFrame:CGRectZero];
+        marker.tag = 78910;
+        marker.hidden = YES;
+        [self addSubview:marker];
+    }
+}
+
+%new
+- (void)ytl_handleTapToSeek:(UITapGestureRecognizer *)gesture {
+    if (!ytlBool(@"tapToSeek") || !ytlActivePlayerVC.activeVideo) return;
+    CGFloat width = self.bounds.size.width;
+    if (width <= 0) return;
+    CGFloat x = [gesture locationInView:self].x;
+    double fraction = MAX(0.0, MIN(1.0, x / width));
+    double total = ytlActivePlayerVC.activeVideo.totalMediaTime;
+    if (total > 0) {
+        YTLiteSeekVideo(ytlActivePlayerVC.activeVideo, fraction * total);
+    }
+}
 %end
 
 // Red Progress Bar and Gray Buffer Progress
@@ -435,15 +672,75 @@ void autoSkipShorts(YTPlayerViewController *self, YTSingleVideoController *video
     }
 }
 
+void checkSponsorBlock(YTPlayerViewController *self, YTSingleVideoController *video, YTSingleVideoTime *time) {
+    if (!ytlBool(@"enableSponsorBlock")) return;
+    NSString *vid = self.contentVideoID;
+    if (!vid.length) return;
+    YTSBSegment *seg = [[YTSponsorBlock sharedInstance] segmentToSkipForVideoID:vid atTime:time.time];
+    if (seg) {
+        YTLiteSeekVideo(video, seg.endTime);
+        [[YTSponsorBlock sharedInstance] triggerSkipFeedback];
+        [[%c(YTToastResponderEvent) eventWithMessage:[NSString stringWithFormat:@"SponsorBlock: %@", seg.category] firstResponder:self] send];
+    }
+    if (ytlBool(@"durationWithoutSegments") && video.totalMediaTime > 0) {
+        double skipped = [[YTSponsorBlock sharedInstance] totalSkippedDurationForVideoID:vid];
+        if (skipped > 1.0) {
+            YTPlayerView *playerView = (YTPlayerView *)self.view;
+            if ([playerView.overlayView isKindOfClass:%c(YTMainAppVideoPlayerOverlayView)]) {
+                YTMainAppVideoPlayerOverlayView *overlay = (YTMainAppVideoPlayerOverlayView *)playerView.overlayView;
+                YTLabel *durationLabel = overlay.playerBar.durationLabel;
+                NSInteger netSec = MAX(0, (NSInteger)lround(video.totalMediaTime - skipped));
+                NSString *netStr = [NSString stringWithFormat:@"(%ld:%02ld)", (long)(netSec / 60), (long)(netSec % 60)];
+                if (durationLabel.text && ![durationLabel.text containsString:netStr]) {
+                    durationLabel.text = [durationLabel.text stringByAppendingFormat:@" %@", netStr];
+                    [durationLabel sizeToFit];
+                }
+            }
+        }
+    }
+}
+
+void checkSleepTimerEndOfVideo(YTPlayerViewController *self, YTSingleVideoController *video, YTSingleVideoTime *time) {
+    if (ytlSleepAtEndOfVideo && video.totalMediaTime > 1.0 && time.time >= (video.totalMediaTime - 1.0)) {
+        ytlSleepAtEndOfVideo = NO;
+        [self pause];
+        [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"SleepTimer.EndOfVideo") firstResponder:self] send];
+    }
+}
+
 %hook YTPlayerViewController
 - (void)loadWithPlayerTransition:(id)arg1 playbackConfig:(id)arg2 {
     %orig;
+    ytlActivePlayerVC = self;
 
+    if (ytlBool(@"enableSponsorBlock") && self.contentVideoID.length) {
+        [[YTSponsorBlock sharedInstance] fetchSegmentsForVideoID:self.contentVideoID];
+    }
+    if (ytlBool(@"ignoreAutoDub")) {
+        [self performSelector:@selector(ytl_selectOriginalAudioTrack) withObject:nil afterDelay:1.0];
+    }
     if (ytlInt(@"wiFiQualityIndex") != 0 || ytlInt(@"cellQualityIndex") != 0) [self performSelector:@selector(autoQuality) withObject:nil afterDelay:1.0];
     if (ytlBool(@"autoFullscreen")) [self performSelector:@selector(autoFullscreen) withObject:nil afterDelay:0.75];
     if (ytlBool(@"shortsToRegular")) [self performSelector:@selector(shortsToRegular) withObject:nil afterDelay:0.75];
     if (ytlInt(@"autoSpeedIndex") != 3) [self performSelector:@selector(setAutoSpeed) withObject:nil afterDelay:0.75];
     if (ytlBool(@"disableAutoCaptions")) [self performSelector:@selector(turnOffCaptions) withObject:nil afterDelay:1.0];
+}
+
+%new
+- (void)ytl_selectOriginalAudioTrack {
+    id video = self.activeVideo;
+    if (!video || ![video respondsToSelector:@selector(selectableAudioFormats)]) return;
+    NSArray *audioFormats = [video performSelector:@selector(selectableAudioFormats)];
+    for (id fmt in audioFormats) {
+        NSString *desc = [[fmt description] lowercaseString];
+        if ([desc containsString:@"original"] || ([fmt respondsToSelector:@selector(isDefaultAudioTrack)] && [[fmt valueForKey:@"isDefaultAudioTrack"] boolValue])) {
+            SEL setAudioSel = NSSelectorFromString(@"setActiveAudioTrack:");
+            if ([self respondsToSelector:setAudioSel]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(self, setAudioSel, fmt);
+            }
+            break;
+        }
+    }
 }
 
 %new
@@ -546,6 +843,8 @@ void autoSkipShorts(YTPlayerViewController *self, YTSingleVideoController *video
     addEndTime(self, video, time);
     autoSkipShorts(self, video, time);
     loopPlayback(self, video, time);
+    checkSponsorBlock(self, video, time);
+    checkSleepTimerEndOfVideo(self, video, time);
 }
 
 - (void)potentiallyMutatedSingleVideo:(YTSingleVideoController *)video currentVideoTimeDidChange:(YTSingleVideoTime *)time {
@@ -554,6 +853,8 @@ void autoSkipShorts(YTPlayerViewController *self, YTSingleVideoController *video
     addEndTime(self, video, time);
     autoSkipShorts(self, video, time);
     loopPlayback(self, video, time);
+    checkSponsorBlock(self, video, time);
+    checkSleepTimerEndOfVideo(self, video, time);
 }
 %end
 
@@ -666,6 +967,29 @@ void autoSkipShorts(YTPlayerViewController *self, YTSingleVideoController *video
         if (ytlBool(@"removePlayOnDifferent") && [lowerTitle containsString:@"different device"]) return;
     }
 
+    if (ytlBool(@"sleepTimer") && [identifier isEqualToString:@"5"]) {
+        YTActionSheetAction *sleepAction = [%c(YTActionSheetAction) actionWithTitle:LOC(@"SleepTimer") iconImage:YTImageNamed(@"yt_outline_clock_24pt") style:0 handler:^{
+            YTDefaultSheetController *timerSheet = [%c(YTDefaultSheetController) sheetControllerWithParentResponder:nil];
+            NSArray *durations = @[@10, @15, @30, @45, @60];
+            for (NSNumber *mins in durations) {
+                [timerSheet addAction:[%c(YTActionSheetAction) actionWithTitle:[NSString stringWithFormat:@"%ld min", (long)mins.integerValue] iconImage:YTImageNamed(@"yt_outline_clock_24pt") style:0 handler:^{
+                    YTLiteStartSleepTimer(mins.doubleValue, [%c(YTUIUtils) topViewControllerForPresenting]);
+                }]];
+            }
+            [timerSheet addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"SleepTimer.EndOfVideo") iconImage:YTImageNamed(@"yt_outline_clock_24pt") style:0 handler:^{
+                [ytlSleepTimer invalidate];
+                ytlSleepTimer = nil;
+                ytlSleepAtEndOfVideo = YES;
+                [[%c(YTToastResponderEvent) eventWithMessage:LOC(@"SleepTimer.EndOfVideo") firstResponder:[%c(YTUIUtils) topViewControllerForPresenting]] send];
+            }]];
+            [timerSheet addAction:[%c(YTActionSheetAction) actionWithTitle:LOC(@"Cancel") iconImage:YTImageNamed(@"yt_outline_x_mark_24pt") style:0 handler:^{
+                YTLiteStartSleepTimer(0, [%c(YTUIUtils) topViewControllerForPresenting]);
+            }]];
+            [timerSheet presentFromViewController:[%c(YTUIUtils) topViewControllerForPresenting] animated:YES completion:nil];
+        }];
+        %orig(sleepAction);
+    }
+
     %orig;
 }
 %end
@@ -763,25 +1087,37 @@ static BOOL findCell(ASNodeController *nodeController, NSArray <NSString *> *ide
         _ASCollectionViewCell *cell = %orig;
         if ([cell respondsToSelector:@selector(node)]) {
             NSString *idToRemove = [[cell node] accessibilityIdentifier];
+            BOOL inSubsTab = [ytlCurrentPivotIdentifier isEqualToString:@"FEsubscriptions"];
+            BOOL shouldHideShorts = ytlBool(@"hideShorts") && !(inSubsTab && ytlBool(@"keepSubsShorts"));
+            BOOL shouldHidePlaylists = (ytlBool(@"removePlaylists") || ytlBool(@"removeMixPlaylists")) && !(inSubsTab && ytlBool(@"keepPlaylistsInSubscriptions"));
             if ([idToRemove isEqualToString:@"statement_banner.view"] ||
-                (([idToRemove isEqualToString:@"eml.shorts-grid"] || [idToRemove isEqualToString:@"eml.shorts-shelf"]) && ytlBool(@"hideShorts")) ||
+                (([idToRemove isEqualToString:@"eml.shorts-grid"] || [idToRemove isEqualToString:@"eml.shorts-shelf"]) && shouldHideShorts) ||
                 ([idToRemove containsString:@"playable"] && ytlBool(@"removePlayables")) ||
                 ([idToRemove containsString:@"members-only"] && ytlBool(@"removeMembersOnly")) ||
                 ([idToRemove containsString:@"upcoming"] && ytlBool(@"removeUpcomingLives")) ||
                 ([idToRemove containsString:@"live"] && ytlBool(@"removeLiveVids")) ||
+                (([idToRemove containsString:@"past_live"] || [idToRemove containsString:@"streamed"] || [idToRemove containsString:@"vod_live"]) && ytlBool(@"removePastLives")) ||
+                (([idToRemove containsString:@"channel_list_sub_menu"] || [idToRemove containsString:@"subs_channel_bar"]) && ytlBool(@"noSubsBar")) ||
                 ([idToRemove containsString:@"more-topics"] && ytlBool(@"removeMoreTopics")) ||
-                ([idToRemove containsString:@"mix"] && ytlBool(@"removeMixPlaylists")) ||
-                (([idToRemove containsString:@"playlist"] || [idToRemove containsString:@"mix"]) && ytlBool(@"removePlaylists"))) {
+                (([idToRemove containsString:@"comment_teaser"] || [idToRemove containsString:@"inline_comment"]) && ytlBool(@"removeInlineComment")) ||
+                ([idToRemove containsString:@"comment_guidelines"] && ytlBool(@"removeCommentGuidelines")) ||
+                ([idToRemove containsString:@"mix"] && shouldHidePlaylists && ytlBool(@"removeMixPlaylists")) ||
+                (([idToRemove containsString:@"playlist"] || [idToRemove containsString:@"mix"]) && shouldHidePlaylists && ytlBool(@"removePlaylists"))) {
                 [self removeCellsAtIndexPath:indexPath];
             }
         }
-    } else if (([cell isKindOfClass:objc_lookUpClass("YTReelShelfCell")] && ytlBool(@"hideShorts")) ||
-        ([cell isKindOfClass:objc_lookUpClass("YTHorizontalCardListCell")] && (ytlBool(@"noContinueWatching") || ytlBool(@"removeMoreTopics") || ytlBool(@"removeHorizontalFeeds"))) ||
-        ([cell isKindOfClass:objc_lookUpClass("YTPlayableShelfCell")] && ytlBool(@"removePlayables")) ||
-        ([cell isKindOfClass:objc_lookUpClass("YTPostCell")] && ytlBool(@"removeCommunityPosts")) ||
-        ([cell isKindOfClass:objc_lookUpClass("YTBackstagePostCell")] && ytlBool(@"removeCommunityPosts")) ||
-        ([cell isKindOfClass:objc_lookUpClass("YTPlaylistCell")] && (ytlBool(@"removePlaylists") || ytlBool(@"removeMixPlaylists")))) {
-        [self removeCellsAtIndexPath:indexPath];
+    } else {
+        BOOL inSubsTab = [ytlCurrentPivotIdentifier isEqualToString:@"FEsubscriptions"];
+        BOOL shouldHideShorts = ytlBool(@"hideShorts") && !(inSubsTab && ytlBool(@"keepSubsShorts"));
+        BOOL shouldHidePlaylists = (ytlBool(@"removePlaylists") || ytlBool(@"removeMixPlaylists")) && !(inSubsTab && ytlBool(@"keepPlaylistsInSubscriptions"));
+        if (([cell isKindOfClass:objc_lookUpClass("YTReelShelfCell")] && shouldHideShorts) ||
+            ([cell isKindOfClass:objc_lookUpClass("YTHorizontalCardListCell")] && (ytlBool(@"noContinueWatching") || ytlBool(@"removeMoreTopics") || ytlBool(@"removeHorizontalFeeds"))) ||
+            ([cell isKindOfClass:objc_lookUpClass("YTPlayableShelfCell")] && ytlBool(@"removePlayables")) ||
+            ([cell isKindOfClass:objc_lookUpClass("YTPostCell")] && ytlBool(@"removeCommunityPosts")) ||
+            ([cell isKindOfClass:objc_lookUpClass("YTBackstagePostCell")] && ytlBool(@"removeCommunityPosts")) ||
+            ([cell isKindOfClass:objc_lookUpClass("YTPlaylistCell")] && shouldHidePlaylists)) {
+            [self removeCellsAtIndexPath:indexPath];
+        }
     } return %orig;
 }
 
@@ -815,6 +1151,16 @@ static BOOL findCell(ASNodeController *nodeController, NSArray <NSString *> *ide
 - (BOOL)iosEnableVideoPlayerScrubber { return ytlBool(@"shortsProgress") ? YES : NO; }
 - (BOOL)mobileShortsTabInlined { return ytlBool(@"shortsProgress") ? YES : NO; }
 - (BOOL)iosUseSystemVolumeControlInFullscreen { return ytlBool(@"stockVolumeHUD") ? YES : NO; }
+- (BOOL)isFloatingPivotBarEnabled { return ytlBool(@"nativeTabBar") ? NO : %orig; }
+- (BOOL)enableFloatingPivotBar { return ytlBool(@"nativeTabBar") ? NO : %orig; }
+- (BOOL)enableHidePivotBarOnScroll { return ytlBool(@"stickyTabBar") ? NO : %orig; }
+- (BOOL)enableSeekAnywhere { return ytlBool(@"seekAnywhere") ? YES : %orig; }
+- (BOOL)enableSeekAnywhereInFeed { return ytlBool(@"seekAnywhereFeed") ? YES : %orig; }
+- (BOOL)enableInlinePlaybackScrubbing { return ytlBool(@"seekAnywhereFeed") ? YES : %orig; }
+- (BOOL)isCairoThemeEnabled { return ytlBool(@"oldYTUI") ? NO : %orig; }
+- (BOOL)iosEnableCairoSettings { return ytlBool(@"oldYTUI") ? NO : %orig; }
+- (BOOL)enableModernTypography { return ytlBool(@"oldYTUI") ? NO : %orig; }
+- (BOOL)isPlaybackRetryEnabled { return ytlBool(@"fixPlayback") ? YES : %orig; }
 %end
 
 %hook YTHotConfig
@@ -845,6 +1191,24 @@ static BOOL findCell(ASNodeController *nodeController, NSArray <NSString *> *ide
 - (void)setMuteButton:(id)arg1 { if (!ytlBool(@"hideShortsMute")) %orig; }
 - (void)setAudioButton:(id)arg1 { if (!ytlBool(@"hideShortsAudioButton")) %orig; }
 - (void)setDownloadButton:(id)arg1 { if (!ytlBool(@"hideShortsDownload")) %orig; }
+- (void)setAskButton:(id)arg1 { if (!ytlBool(@"hideShortsAsk")) %orig; }
+- (void)setCommentBarView:(id)arg1 { if (!ytlBool(@"hideShortsCommentBar")) %orig; }
+- (void)setShoppingButton:(id)arg1 { if (!ytlBool(@"hideShortsProducts")) %orig; }
+- (void)setSuggestedActionView:(id)arg1 { if (!ytlBool(@"hideShortsSuggestion")) %orig; }
+- (void)layoutSubviews {
+    %orig;
+    BOOL hideCommentBar = ytlBool(@"hideShortsCommentBar");
+    BOOL hideProducts = ytlBool(@"hideShortsProducts");
+    BOOL hideSuggestion = ytlBool(@"hideShortsSuggestion");
+    if (hideCommentBar || hideProducts || hideSuggestion) {
+        for (UIView *sub in self.subviews) {
+            NSString *acc = [sub.accessibilityIdentifier lowercaseString] ?: @"";
+            if (hideCommentBar && ([acc containsString:@"comment_bar"] || [acc containsString:@"add_comment"])) sub.hidden = YES;
+            if (hideProducts && ([acc containsString:@"product"] || [acc containsString:@"shopping"])) sub.hidden = YES;
+            if (hideSuggestion && [acc containsString:@"suggest"]) sub.hidden = YES;
+        }
+    }
+}
 %end
 
 %hook YTReelHeaderView
@@ -856,23 +1220,27 @@ static BOOL findCell(ASNodeController *nodeController, NSArray <NSString *> *ide
     %orig;
 
     for (YTQTMButton *button in self.subviews) {
-        if ([button respondsToSelector:@selector(buttonRenderer)]) {
-            if (ytlBool(@"hideShortsSearch") && button.buttonRenderer.icon.iconType == 1045) button.hidden = YES;
-            if (ytlBool(@"hideShortsCamera") && button.buttonRenderer.icon.iconType == 1046) button.hidden = YES;
-            if (ytlBool(@"hideShortsMore") && button.buttonRenderer.icon.iconType == 1047) button.hidden = YES;
-        }
+        NSString *accId = [button.accessibilityIdentifier lowercaseString] ?: @"";
+        NSString *accLabel = [button.accessibilityLabel lowercaseString] ?: @"";
+        int iconType = [button respondsToSelector:@selector(buttonRenderer)] ? button.buttonRenderer.icon.iconType : 0;
+
+        if (ytlBool(@"hideShortsSearch") && (iconType == 1045 || [accId containsString:@"search"])) button.hidden = YES;
+        if (ytlBool(@"hideShortsCamera") && (iconType == 1046 || [accId containsString:@"camera"])) button.hidden = YES;
+        if (ytlBool(@"hideShortsMore") && (iconType == 1047 || [accId containsString:@"more"] || [accId containsString:@"overflow"])) button.hidden = YES;
+        if (ytlBool(@"hideShortsMute") && ([accId containsString:@"mute"] || [accId containsString:@"sound"] || [accId containsString:@"volume"])) button.hidden = YES;
+        if (ytlBool(@"hideShortsAsk") && ([accId containsString:@"ask"] || [accId containsString:@"spark"] || [accLabel isEqualToString:@"ask"])) button.hidden = YES;
     }
 }
 %end
 
 %hook YTReelWatchHeaderView
-- (void)setChannelBarElementRenderer:(id)renderer { if (!ytlBool(@"hideShortsChannelName")) %orig; }
+- (void)setChannelBarElementRenderer:(id)renderer { if (!ytlBool(@"hideShortsChannelName") && !ytlBool(@"hideShortsUsername")) %orig; }
 - (void)setHeaderRenderer:(id)renderer { if (!ytlBool(@"hideShortsDescription")) %orig; }
 - (void)setShortsVideoTitleElementRenderer:(id)renderer { if (!ytlBool(@"hideShortsDescription")) %orig; }
 - (void)setSoundMetadataElementRenderer:(id)renderer { if (!ytlBool(@"hideShortsAudioTrack")) %orig; }
-- (void)setActionElement:(id)renderer { if (!ytlBool(@"hideShortsPromoCards")) %orig; }
+- (void)setActionElement:(id)renderer { if (!ytlBool(@"hideShortsPromoCards") && !ytlBool(@"hideShortsSuggestion")) %orig; }
 - (void)setBadgeRenderer:(id)renderer { if (!ytlBool(@"hideShortsThanks")) %orig; }
-- (void)setMultiFormatLinkElementRenderer:(id)renderer { if (!ytlBool(@"hideShortsSource")) %orig; }
+- (void)setMultiFormatLinkElementRenderer:(id)renderer { if (!ytlBool(@"hideShortsSource") && !ytlBool(@"hideShortsProducts")) %orig; }
 - (void)setSubscribeButton:(id)renderer { if (!ytlBool(@"hideShortsSubscribe")) %orig; }
 - (void)setSubscribeButtonElementRenderer:(id)renderer { if (!ytlBool(@"hideShortsSubscribe")) %orig; }
 %end
@@ -920,6 +1288,22 @@ static BOOL isOverlayShown = YES;
         longPressGesture.minimumPressDuration = 0.5;
 
         [self addGestureRecognizer:longPressGesture];
+    }
+
+    if (ytlBool(@"speedByLongTap")) {
+        UILongPressGestureRecognizer *speedGesture = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(ytl_handleShortsLongTap:)];
+        speedGesture.minimumPressDuration = 0.35;
+        [self addGestureRecognizer:speedGesture];
+    }
+}
+
+%new
+- (void)ytl_handleShortsLongTap:(UILongPressGestureRecognizer *)gesture {
+    if (!ytlBool(@"speedByLongTap")) return;
+    if (gesture.state == UIGestureRecognizerStateBegan) {
+        [ytlActivePlayerVC setPlaybackRate:2.0];
+    } else if (gesture.state == UIGestureRecognizerStateEnded || gesture.state == UIGestureRecognizerStateCancelled) {
+        [ytlActivePlayerVC setPlaybackRate:1.0];
     }
 }
 
@@ -1290,6 +1674,13 @@ static void genImageFromLayer(CALayer *layer, UIColor *backgroundColor, void (^c
 // Startup Tab
 BOOL isTabSelected = NO;
 %hook YTPivotBarViewController
+- (void)selectItemWithPivotIdentifier:(id)pivotIdentifier {
+    if ([pivotIdentifier isKindOfClass:[NSString class]]) {
+        ytlCurrentPivotIdentifier = (NSString *)pivotIdentifier;
+    }
+    %orig;
+}
+
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
 
@@ -1400,11 +1791,72 @@ static void manageSpeedmasterYTLite(UILongPressGestureRecognizer *gesture, YTMai
 
 %hook YTMainAppVideoPlayerOverlayView
 - (void)setSeekAnywherePanGestureRecognizer:(id)arg1 {
-    if (ytlInt(@"speedIndex") == 0) return %orig;
+    if (ytlBool(@"seekAnywhere")) {
+        %orig;
+    } else if (ytlInt(@"speedIndex") == 0) {
+        return %orig;
+    }
 
-    UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(speedmasterYtLite:)];
-    longPress.minimumPressDuration = 0.3;
-    if (ytlInt(@"speedIndex") != 0) [self addGestureRecognizer:longPress];
+    if (ytlInt(@"speedIndex") != 0) {
+        UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(speedmasterYtLite:)];
+        longPress.minimumPressDuration = 0.3;
+        [self addGestureRecognizer:longPress];
+    }
+
+    if (ytlBool(@"adjustWithFinger")) {
+        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(ytl_handleVerticalPan:)];
+        pan.maximumNumberOfTouches = 1;
+        [self addGestureRecognizer:pan];
+    }
+    if (ytlBool(@"twoFingerPanToBrightness")) {
+        UIPanGestureRecognizer *twoPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(ytl_handleTwoFingerPan:)];
+        twoPan.minimumNumberOfTouches = 2;
+        twoPan.maximumNumberOfTouches = 2;
+        [self addGestureRecognizer:twoPan];
+    }
+    if (ytlBool(@"twoFingerTapToPause")) {
+        UITapGestureRecognizer *twoTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(ytl_handleTwoFingerTap:)];
+        twoTap.numberOfTouchesRequired = 2;
+        [self addGestureRecognizer:twoTap];
+    }
+}
+
+%new
+- (void)ytl_handleVerticalPan:(UIPanGestureRecognizer *)gesture {
+    if (!ytlBool(@"adjustWithFinger")) return;
+    CGPoint velocity = [gesture velocityInView:self];
+    if (fabs(velocity.y) <= fabs(velocity.x)) return;
+    CGFloat delta = -[gesture translationInView:self].y / MAX(self.bounds.size.height, 200.0);
+    [gesture setTranslation:CGPointZero inView:self];
+    CGPoint loc = [gesture locationInView:self];
+    if (loc.x < self.bounds.size.width / 2.0) {
+        UIScreen.mainScreen.brightness = MAX(0.0, MIN(1.0, UIScreen.mainScreen.brightness + delta));
+    } else {
+        MPVolumeView *volumeView = [[MPVolumeView alloc] init];
+        for (UIView *v in volumeView.subviews) {
+            if ([v isKindOfClass:[UISlider class]]) {
+                UISlider *slider = (UISlider *)v;
+                slider.value = MAX(0.0f, MIN(1.0f, slider.value + (float)delta));
+                break;
+            }
+        }
+    }
+}
+
+%new
+- (void)ytl_handleTwoFingerPan:(UIPanGestureRecognizer *)gesture {
+    if (!ytlBool(@"twoFingerPanToBrightness")) return;
+    CGFloat delta = -[gesture translationInView:self].y / MAX(self.bounds.size.height, 200.0);
+    [gesture setTranslation:CGPointZero inView:self];
+    UIScreen.mainScreen.brightness = MAX(0.0, MIN(1.0, UIScreen.mainScreen.brightness + delta));
+}
+
+%new
+- (void)ytl_handleTwoFingerTap:(UITapGestureRecognizer *)gesture {
+    if (!ytlBool(@"twoFingerTapToPause") || !ytlActivePlayerVC) return;
+    static BOOL ytlPaused = NO;
+    ytlPaused = !ytlPaused;
+    ytlPaused ? [ytlActivePlayerVC pause] : [ytlActivePlayerVC play];
 }
 
 %new
@@ -1503,7 +1955,7 @@ static NSURL *newCoverURL(NSURL *originalURL) {
 
 %hook YTUIUtils
 + (BOOL)openURL:(NSURL *)url {
-    if (ytlBool(@"noLinkTracking")) {
+    if (ytlBool(@"noLinkTracking") || ytlBool(@"noShareChunk")) {
         NSString *urlString = url.absoluteString;
         if ([urlString containsString:@"si="] || [urlString containsString:@"pp="] || [urlString containsString:@"feature="]) {
             NSURLComponents *components = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
@@ -1521,10 +1973,102 @@ static NSURL *newCoverURL(NSURL *originalURL) {
 }
 %end
 
+// Strip Share Chunk (?si=...) on Share Sheet
+%hook UIActivityViewController
+- (instancetype)initWithActivityItems:(NSArray *)activityItems applicationActivities:(NSArray *)applicationActivities {
+    if (ytlBool(@"noShareChunk") || ytlBool(@"noLinkTracking")) {
+        NSMutableArray *cleaned = [NSMutableArray arrayWithCapacity:activityItems.count];
+        for (id item in activityItems) {
+            if ([item isKindOfClass:[NSURL class]]) {
+                NSURL *u = (NSURL *)item;
+                if ([u.host containsString:@"youtube.com"] || [u.host containsString:@"youtu.be"]) {
+                    NSURLComponents *comps = [NSURLComponents componentsWithURL:u resolvingAgainstBaseURL:NO];
+                    NSMutableArray *q = [NSMutableArray array];
+                    for (NSURLQueryItem *qi in comps.queryItems) {
+                        if (![qi.name isEqualToString:@"si"] && ![qi.name isEqualToString:@"pp"]) [q addObject:qi];
+                    }
+                    comps.queryItems = q.count ? q : nil;
+                    [cleaned addObject:comps.URL ?: u];
+                    continue;
+                }
+            }
+            [cleaned addObject:item];
+        }
+        return %orig(cleaned, applicationActivities);
+    }
+    return %orig;
+}
+%end
+
+// OLED Keyboard & Floating Keyboard
+%hook UITextInputTraits
+- (UIKeyboardAppearance)keyboardAppearance {
+    if (ytlBool(@"oledKeyboard")) return UIKeyboardAppearanceDark;
+    return %orig;
+}
+%end
+
+%hook UIKeyboardDockView
+- (void)didMoveToWindow {
+    %orig;
+    if (ytlBool(@"oledKeyboard")) {
+        ((UIView *)self).backgroundColor = [UIColor blackColor];
+    }
+}
+%end
+
+%hook UIKeyboardImpl
+- (BOOL)isFloatingKeyboardEnabled {
+    if (ytlBool(@"floatingKeyboard")) return YES;
+    return %orig;
+}
+%end
+
+// Liquid Glass Effect on Header & Pivot Bar
+%hook YTHeaderView
+- (void)layoutSubviews {
+    %orig;
+    UIView *view = (UIView *)self;
+    if (ytlBool(@"liquidGlass") && ![view viewWithTag:78920]) {
+        if (@available(iOS 13.0, *)) {
+            UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
+            blur.tag = 78920;
+            blur.frame = view.bounds;
+            blur.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            [view insertSubview:blur atIndex:0];
+            view.backgroundColor = [UIColor clearColor];
+        }
+    }
+}
+%end
+
+// Remove Live Shorts in Shorts feed
+%hook YTReelPlayerViewController
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    if (ytlBool(@"removeShortsLive")) {
+        NSString *desc = [[self description] lowercaseString];
+        if ([desc containsString:@"live"] && [self respondsToSelector:@selector(reelContentViewRequestsAdvanceToNextVideo:)]) {
+            [self reelContentViewRequestsAdvanceToNextVideo:nil];
+        }
+    }
+}
+%end
+
 %ctor {
     if (ytlBool(@"shortsOnlyMode") && (ytlBool(@"removeShorts") || ytlBool(@"reExplore"))) {
         ytlSetBool(NO, @"removeShorts");
         ytlSetBool(NO, @"reExplore");
+    }
+
+    if (ytlBool(@"clearCacheAtStart")) {
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_BACKGROUND, 0), ^{
+            NSString *cachePath = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+            NSFileManager *fm = [NSFileManager defaultManager];
+            for (NSString *file in [fm contentsOfDirectoryAtPath:cachePath error:nil]) {
+                [fm removeItemAtPath:[cachePath stringByAppendingPathComponent:file] error:nil];
+            }
+        });
     }
 
     // Full features unlocked like 5.2b4 without login prompt or reminder alert

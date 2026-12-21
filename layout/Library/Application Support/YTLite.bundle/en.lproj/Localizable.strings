@@ -5,7 +5,7 @@
 /* Downloading options */
 "Downloading" = "Downloading";
 "DownloadManager" = "Download manager";
-"DownloadManagerDesc" = "Replaces 'Download' button action under the player with a Download Manager, which allows downloading Video, Audio, Thumbnail Image, and Copying Video Information.";
+"DownloadManagerDesc" = "Adds a Download button under the player that opens a Download Manager, which allows downloading Video, Audio, Thumbnail Image, and Copying Video Information.";
 "ReplaceDownloadMenu" = "Replace \"Download\" in menu";
 "ReplaceDownloadMenuDesc" = "Opens the YTPlus download form instead of the native one.";
 "PostManager" = "Save post information";
@@ -68,6 +68,8 @@
 "StickyNavbarDesc" = "Pins the Navigation bar so that it remains visible when scrolling down.";
 "NoSubbar" = "Hide Subbar";
 "NoSubbarDesc" = "Hides Subbar (All, New to you, Live etc.) under the Navigation bar.";
+"NoSubsBar" = "Hide subscriptions bar";
+"NoSubsBarDesc" = "Hides the bar with the channels you're subscribed to and the chips below it in the Subscriptions tab.";
 "LogoImage" = "Logo image";
 "LogoImageDesc" = "Replaces the YouTube logo with the one selected in the navigation bar.";
 "NoLogo" = "Remove logo";
@@ -92,8 +94,10 @@
 "RemoveLiveVidsDesc" = "Removes Live videos from the Home tab.";
 "RemoveUpcomingLives" = "Remove upcoming streams";
 "RemoveUpcomingLivesDesc" = "Removes scheduled stream announcements from the feed.";
+"RemovePastLives" = "Remove past streams";
+"RemovePastLivesDesc" = "Removes recordings of finished live streams from the Home and Subscriptions tabs.";
 "RemoveHorizontalFeeds" = "Remove horizontal feeds";
-"RemoveHorizontalFeedsDesc" = "Removes all horizontal feeds (News, Continue Watching, Posts collection, etc.) from the Home tab.";
+"RemoveHorizontalFeedsDesc" = "Removes all horizontal feeds (News, Continue Watching, Posts collection, etc.) from the Home and Subscriptions tabs.";
 "RemoveMoreTopics" = "Remove \"More topics\"";
 "RemoveMoreTopicsDesc" = "Removes \"More topics\" from the feed.";
 "RemovePlayables" = "Remove playables";
@@ -344,6 +348,8 @@
 "HideShortsSearchDesc" = "Hides Search button from the Shorts overlay.";
 "HideShortsMute" = "Hide Mute button";
 "HideShortsMuteDesc" = "Hides the sound toggle from the Shorts top bar.";
+"HideShortsAsk" = "Hide Ask button";
+"HideShortsAskDesc" = "Hides Ask button from the Shorts top bar.";
 "HideShortsMore" = "Hide More (⋮) button";
 "HideShortsMoreDesc" = "Hides More (⋮) button from the Shorts overlay. It's also accessible by long-pressing the screen.";
 
@@ -397,6 +403,7 @@
 "FEhistory" = "History";
 "FEpost_home" = "Posts";
 "VLWL" = "Watch Later";
+"VLWL.Short" = "Later";
 "FEhype_leaderboard" = "Hype";
 "UC-9-kyTW8ZkZNDHQJ6FgpwQ" = "Music";
 "UC4R8DWoMoI7CAwX8_LjQHig" = "Live";
@@ -516,6 +523,8 @@
 "Interface" = "Interface";
 "LiquidGlass" = "Liquid Glass";
 "LiquidGlassDesc" = "Adapts some elements to Liquid Glass.";
+"NativeTabBar" = "Native tab bar";
+"StickyTabBar" = "Sticky tab bar";
 "OledTheme" = "OLED theme";
 "OledThemeDesc" = "Turns all dark colors to black";
 "OledKeyboard" = "OLED keyboard";
@@ -534,6 +543,8 @@
 "OldYTUIDesc" = "Spoofs YouTube version so that it will return old interface";
 "DisableRTL" = "Disable RTL formatting";
 "DisableRTLDesc" = "Forcefully displays text in left-to-right (LTR) format for languages that are initially displayed in right-to-left (RTL).";
+
+"AppIcon" = "App icon";
 
 "StartupAnimation" = "Startup animation";
 "StartupAnimationDesc" = "Displays YouTube startup loading animation.";
@@ -768,6 +779,7 @@
 "SleepTimer.Dismiss" = "Dismiss";
 
 "SleepTimer.EndOfVideo" = "End of video";
+"SleepTimer.EndAfter" = "End after...";
 "SleepTimer.EndAt" = "End at...";
 "SleepTimer.SelectTime" = "Select time";
 "SleepTimer.SelectChapter" = "Select chapter";
@@ -824,6 +836,9 @@
 "ClearCacheAtStart" = "Clear cache on startup";
 "ClearCacheAtStartDesc" = "Automatically clears the cache on startup.";
 "ClearCache" = "Clear cache";
+
+"ShareDeviceInfo" = "Share device info";
+"ShareDeviceInfoDesc" = "An archive with versions, tweak settings and loaded libraries. Account data, passwords and channel lists are not included.\n\nSystem crash logs can be found in Settings → Privacy & Security → Analytics & Improvements → Analytics Data.";
 
 "NoDonationReminder" = "Disable donation reminder";
 "NoDonationReminderDesc" = "Turns off the rarely shown donation reminder.";
